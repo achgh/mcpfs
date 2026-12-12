@@ -56,6 +56,36 @@ This example uses the public documentation server. [OpenAI Docs MCP](https://dev
 
 For the single-server syntax above, set `MCPFS_BEARER_TOKEN` in the mounting process's environment for an HTTP bearer token. Have the server's auth client acquire or refresh the token and remount after replacing it. Stdio launches the supplied argv directly.
 
+### Browser sign-in with OAuth
+
+ElevenLabs documents [hosted client metadata](https://elevenlabs.io/docs/agents-platform/operate/hosted-mcp). For this provider, publish the following JSON as `application/json` at a public HTTPS URL you control. Replace the example `client_id` with that document’s exact URL. The document contains only public application details.
+
+```json
+{
+  "client_id": "https://example.org/mcpfs/client.json",
+  "client_name": "mcpfs",
+  "application_type": "native",
+  "redirect_uris": ["http://127.0.0.1:48765/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}
+```
+
+Set the document URL on the mounting host:
+
+```bash
+export MCPFS_OAUTH_CLIENT_METADATA_URL=https://example.org/mcpfs/client.json
+mkdir -p /tmp/elevenlabs
+target/release/mcpfs-fusefs mount https://api.elevenlabs.io/v1/mcp /tmp/elevenlabs --oauth
+```
+
+The mount first tries to connect. If the server asks for a Bearer token during startup, mcpfs looks for a saved grant. When sign-in is needed it prints a URL and tries to open it with `xdg-open`. Complete sign-in in a browser on the mounting host within five minutes. The browser returns to loopback port 48765 when using the hosted document. For servers supporting dynamic public client registration, the document is optional and dynamic registration uses a temporary loopback port.
+
+Credentials are scoped to the server URL. mcpfs tries the Linux Secret Service keyring via `secret-tool` (Ubuntu package `libsecret-tools`), then a **plaintext, owner-only** file under `${XDG_STATE_HOME:-$HOME/.local/state}/mcpfs/oauth/`, then memory for the lifetime of the mount. It prints the storage outcome to stderr and refreshes expiring tokens when the provider issues a refresh token. A second concurrent mount of the same endpoint uses its own in-memory login to avoid rotating the same saved token twice.
+
+The virtio-fs backend accepts the same option. For multiple servers, add `--oauth` after each server URL that needs it. Choose one credential source per server. For a single OAuth mount, unset `MCPFS_BEARER_TOKEN` first if you previously exported it.
+
 ### Recommendation
 
 Use an `https://` endpoint whenever you supply a bearer token, whether through `MCPFS_BEARER_TOKEN` or a named server's `--bearer-token-env` option. With `http://`, mcpfs sends the token in the clear.
@@ -124,7 +154,7 @@ tools/do_stuff
 - **Skills** use the [MCP Skills extension](https://skills.extensions.modelcontextprotocol.io/). The driver follows paginated manifests, verifies advertised SHA-256 digests and sizes on open, and enumerates dynamic skills through `resources/directory/read` where available. Listed `skill://` resources are also visible under `skills/`. An extension-declared skill with another URI scheme lives at `skills/~scheme/<scheme>/…`. All skill files are ordinary, non-executable data.
 - **Tools** are executable Bash scripts. Open one as text to read its name, description, and schemas in comments above the executable logic. Pass `--help` to print that information. Invocations write their result to stdout. A tool error, protocol error, or invalid input yields a nonzero exit.
 - **Names** preserve URI scheme, authority, and slash-separated path. Unsafe bytes, a literal percent or tilde, and dot segments use uppercase percent encoding. Empty components use `~empty`. Non-hierarchical URIs use `~opaque`. Query strings and fragments stay on the final component after `~suffix`. If a resource is also a parent (e.g. `foo://a/b` and `foo://a/b/c`), its own bytes live at `resources/foo/a/b/~value`. Overlong components and paths use SHA-256 names. The original URI and tool name are available as xattrs.
-- **Discovery** runs once per server and follows pagination. Each of `resources/`, `skills/`, and `tools/` appears when it contains an entry. Remount to refresh names. Repeat `--resource URI` for concrete template instances. Prompts, sampling, interactive elicitation, and interactive OAuth flows have no filesystem mapping.
+- **Discovery** runs once per server and follows pagination. Each of `resources/`, `skills/`, and `tools/` appears when it contains an entry. Remount to refresh names. Repeat `--resource URI` for concrete template instances. Prompts, sampling, and interactive elicitation have no filesystem mapping.
 
 Discovery reserves space for up to 262,144 projected nodes across all servers in the mount. Each path reserves space for its parent directories and any merged view, so shared prefixes can make the estimate larger than the final inode count. If the catalog exceeds the limit, the mount fails during discovery.
 

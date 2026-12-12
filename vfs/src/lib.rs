@@ -3,6 +3,7 @@ mod catalog_budget;
 mod catalog_result;
 mod http;
 mod mcp;
+mod oauth;
 mod search;
 mod session;
 mod stdio;

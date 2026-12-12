@@ -284,6 +284,7 @@ pub(crate) async fn connect(
     command: &[OsString],
     bearer_token: Option<&str>,
     token_envs: &[String],
+    oauth: bool,
 ) -> Result<Session> {
     let cache = Cache::default();
     let mode = ClientLifecycleMode::Auto {
@@ -317,6 +318,9 @@ pub(crate) async fn connect(
     }
     // A lost response must never cause this client to replay a side-effecting tool call.
     config.reinit_on_expired_session = false;
+    if oauth {
+        return crate::oauth::connect(endpoint, config, mode).await;
+    }
     let transport =
         StreamableHttpClientTransport::with_client(crate::http::BoundedHttpClient::new()?, config);
     Ok(timeout(TIMEOUT, cache.serve_with_lifecycle(transport, mode)).await??)
@@ -843,7 +847,9 @@ mod tests {
     #[tokio::test]
     async fn paginated_discovery_admits_entries_and_cursor_together() {
         let command = server_command("--modern");
-        let service = connect("stdio://", &command, None, &[]).await.unwrap();
+        let service = connect("stdio://", &command, None, &[], false)
+            .await
+            .unwrap();
         let servers = Paths::for_mount(2, true).unwrap();
         let initial = servers[1].bytes.remaining();
         let entries = list(
@@ -895,7 +901,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let (_server, _lines, uri) = http_fixture(&[]).await;
-            let service = connect(&uri, &[], None, &[]).await.unwrap();
+            let service = connect(&uri, &[], None, &[], false).await.unwrap();
             let tree = catalog(service.peer(), &[], Path::new("mcpfs"), Paths::default())
                 .await
                 .unwrap();
@@ -910,7 +916,9 @@ mod tests {
     #[tokio::test]
     async fn catalog_extensions_preserve_metadata_over_stdio() {
         let command = server_command("--extension-meta");
-        let service = connect("stdio://", &command, None, &[]).await.unwrap();
+        let service = connect("stdio://", &command, None, &[], false)
+            .await
+            .unwrap();
         check_extension_discovery(service).await;
     }
 
@@ -922,7 +930,7 @@ mod tests {
             &["--extension-meta", "--resume-extension"],
         ] {
             let (_server, _lines, uri) = http_fixture(args).await;
-            let service = connect(&uri, &[], None, &[]).await.unwrap();
+            let service = connect(&uri, &[], None, &[], false).await.unwrap();
             check_extension_discovery(service).await;
         }
     }
@@ -1022,7 +1030,9 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         for scheme in ["sse+http", "sse+https"] {
             let uri = format!("{scheme}://127.0.0.1:0/sse");
-            let error = rt.block_on(connect(&uri, &[], None, &[])).unwrap_err();
+            let error = rt
+                .block_on(connect(&uri, &[], None, &[], false))
+                .unwrap_err();
             assert_eq!(
                 error.to_string(),
                 "expected an http(s) endpoint or stdio://"
@@ -1049,7 +1059,7 @@ mod tests {
                     vec!["resources", "tools"],
                 ),
             ] {
-                let service = connect("stdio://", &server_command(mode), None, &[])
+                let service = connect("stdio://", &server_command(mode), None, &[], false)
                     .await
                     .unwrap();
                 let tree = catalog(service.peer(), &extra, Path::new("mcpfs"), Paths::default())
@@ -1073,7 +1083,7 @@ mod tests {
     fn dynamic_skill_directory_preserves_nested_manifest() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
-            let service = connect("stdio://", &server_command("--modern"), None, &[])
+            let service = connect("stdio://", &server_command("--modern"), None, &[], false)
                 .await
                 .unwrap();
             let client = service.peer();
@@ -1116,7 +1126,7 @@ mod tests {
 
     #[tokio::test]
     async fn equivalent_manifest_rows_project_each_file_once() {
-        let service = connect("stdio://", &server_command("--modern"), None, &[])
+        let service = connect("stdio://", &server_command("--modern"), None, &[], false)
             .await
             .unwrap();
         let uri = "repo://manual/SKILL.md";
@@ -1194,7 +1204,7 @@ mod tests {
         rt.block_on(async {
             for mode in ["--modern", "--legacy", "--corrupt"] {
                 let cmd = server_command(mode);
-                let service = connect("stdio://", &cmd, None, &[]).await.unwrap();
+                let service = connect("stdio://", &cmd, None, &[], false).await.unwrap();
                 let tree = catalog(service.peer(), &[], Path::new("mcpfs"), Paths::default())
                     .await
                     .unwrap();

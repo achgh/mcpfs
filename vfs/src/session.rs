@@ -15,6 +15,7 @@ pub struct Server {
     name: Option<String>,
     uri: String,
     resources: Vec<String>,
+    oauth: bool,
     token_env: Option<String>,
     command: Vec<OsString>,
 }
@@ -27,11 +28,26 @@ impl Server {
             name,
             uri,
             resources: Vec::new(),
+            oauth: false,
             token_env: None,
             command: Vec::new(),
         };
         while !options.is_empty() {
             match options {
+                [flag, tail @ ..] if flag == "--oauth" => {
+                    ensure!(!server.oauth, "duplicate --oauth");
+                    let endpoint = url::Url::parse(&server.uri)?;
+                    ensure!(
+                        endpoint.scheme() == "https"
+                            && endpoint.has_host()
+                            && endpoint.username().is_empty()
+                            && endpoint.password().is_none()
+                            && endpoint.fragment().is_none(),
+                        "--oauth requires an HTTPS server URL without embedded credentials or fragment"
+                    );
+                    server.oauth = true;
+                    options = tail;
+                }
                 [flag, value, tail @ ..] if flag == "--resource" => {
                     let resource = value.to_str().context("resource URI must be UTF-8")?;
                     server.resources.push(resource.into());
@@ -66,6 +82,10 @@ impl Server {
                 _ => bail!("expected MCP server options"),
             }
         }
+        ensure!(
+            !(server.oauth && server.token_env.is_some()),
+            "--oauth conflicts with --bearer-token-env"
+        );
         if server.name.is_some() {
             if server.uri == "stdio://" {
                 ensure!(
@@ -83,6 +103,13 @@ impl Server {
     }
 
     fn bearer_token(&self) -> Result<Option<String>> {
+        if self.oauth {
+            ensure!(
+                self.name.is_some() || std::env::var_os(LEGACY_TOKEN_ENV).is_none(),
+                "unset MCPFS_BEARER_TOKEN to use --oauth"
+            );
+            return Ok(None);
+        }
         if let Some(env) = &self.token_env {
             let token =
                 std::env::var(env).with_context(|| format!("reading bearer token from {env}"))?;
@@ -136,7 +163,13 @@ async fn start_server(
     paths: tree::Paths,
 ) -> Result<(Option<String>, tree::Tree, mcp::Session), StartupFailure> {
     let label = server.name.as_deref().unwrap_or("MCP server");
-    let connect = mcp::connect(&server.uri, &server.command, token.as_deref(), token_envs);
+    let connect = mcp::connect(
+        &server.uri,
+        &server.command,
+        token.as_deref(),
+        token_envs,
+        server.oauth,
+    );
     let service = tokio::select! {
         biased;
         _ = cancelled.changed() => Err(anyhow!("startup cancelled")),
